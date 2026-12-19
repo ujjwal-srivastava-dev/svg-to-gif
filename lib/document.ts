@@ -5,6 +5,32 @@ export const MAX_INPUT = 10 * 1024 * 1024;
 export class ConversionError extends Error {}
 export class Cancelled extends ConversionError {}
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const METADATA_NS = new Set([
+  'http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd',
+  'http://www.inkscape.org/namespaces/inkscape',
+  'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+  'http://purl.org/dc/elements/1.1/',
+  'http://creativecommons.org/ns#',
+  'http://ns.adobe.com/AdobeIllustrator/10.0/',
+  'http://ns.adobe.com/AdobeSVGViewerExtensions/3.0/',
+  'http://ns.adobe.com/Extensibility/1.0/',
+  'http://ns.adobe.com/XAP/1.0/',
+  'http://ns.adobe.com/Variables/1.0/',
+  'http://ns.adobe.com/SaveForWeb/1.0/',
+  'http://www.bohemiancoding.com/sketch/ns',
+  'http://www.serif.com/',
+  'https://boxy-svg.com',
+  'http://www.vectornator.io',
+]);
+const UNIT_PX: Record<string, number> = {
+  '': 1,
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+};
 
 export function seconds(value: string): number {
   const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(ms|s|min|h)?$/.exec(value.trim());
@@ -28,7 +54,7 @@ export function inspect(svg: unknown): SvgMetadata {
   let doc;
   try {
     doc = new DOMParser({
-      onError: (level, message) => {
+      onError: (_level, message) => {
         throw new Error(message);
       },
     }).parseFromString(svg, 'image/svg+xml');
@@ -36,11 +62,10 @@ export function inspect(svg: unknown): SvgMetadata {
     throw new ConversionError('Invalid SVG XML. Export a valid, self-contained SVG.');
   }
   const root = doc.documentElement;
-  if (
-    root?.localName !== 'svg' ||
-    root.namespaceURI !== SVG_NS ||
-    root.getAttribute('xmlns') !== SVG_NS
-  )
+  const rootXmlns = root?.prefix
+    ? root.getAttribute(`xmlns:${root.prefix}`)
+    : root?.getAttribute('xmlns');
+  if (root?.localName !== 'svg' || root.namespaceURI !== SVG_NS || rootXmlns !== SVG_NS)
     throw new ConversionError('Use an SVG root with xmlns="http://www.w3.org/2000/svg".');
   const viewBox = (root.getAttribute('viewBox') || '')
     .trim()
@@ -56,8 +81,10 @@ export function inspect(svg: unknown): SvgMetadata {
       'viewBox must contain four finite numbers with positive width and height.',
     );
   const dimension = (name: string, fallback: number): number => {
-    const value = root.getAttribute(name) || '';
-    return /^(?:\d+(?:\.\d*)?|\.\d+)(?:px)?$/.test(value) ? parseFloat(value) : fallback;
+    const value = (root.getAttribute(name) || '').trim();
+    const match = /^(\d+(?:\.\d*)?|\.\d+)(px|pt|pc|mm|cm|in)?$/i.exec(value);
+    if (!match) return fallback;
+    return parseFloat(match[1]) * UNIT_PX[(match[2] || '').toLowerCase()];
   };
   const width = dimension('width', validBox ? viewBox[2] : 300);
   const height = dimension('height', validBox ? viewBox[3] : 150);
@@ -65,9 +92,25 @@ export function inspect(svg: unknown): SvgMetadata {
     throw new ConversionError('SVG dimensions must be positive and finite.');
   let animations = 0;
   let duration = 0;
+  const insideMetadata = (node: {
+    localName?: string | null;
+    namespaceURI?: string | null;
+    parentNode?: unknown;
+  }): boolean => {
+    let cur = node.parentNode as typeof node | null;
+    while (cur && typeof cur.localName === 'string') {
+      if (cur.localName.toLowerCase() === 'metadata' && cur.namespaceURI === SVG_NS)
+        return true;
+      cur = cur.parentNode as typeof node | null;
+    }
+    return false;
+  };
   for (const element of Array.from(root.getElementsByTagName('*')).concat(root)) {
     const tag = (element.localName ?? '').toLowerCase();
-    if (element.namespaceURI !== SVG_NS || ['script', 'foreignobject'].includes(tag))
+    const ns = element.namespaceURI ?? '';
+    const allowedMetadata =
+      (ns !== SVG_NS && METADATA_NS.has(ns)) || insideMetadata(element);
+    if (['script', 'foreignobject'].includes(tag) || (ns !== SVG_NS && !allowedMetadata))
       throw new ConversionError(
         'Scripts, foreignObject, and non-SVG elements are unsupported.',
       );
@@ -80,25 +123,29 @@ export function inspect(svg: unknown): SvgMetadata {
         );
       if (
         name === 'href' &&
+        value !== '' &&
         !value.startsWith('#') &&
-        !/^data:image\/(png|jpeg|webp);base64,/i.test(value)
+        !/^data:image\/(png|jpeg|jpg|webp|gif)(?:;[^,]*)?;base64,/i.test(value)
       )
         throw new ConversionError(
           'External assets are unsupported. Embed images in the SVG first.',
         );
     }
-    const style =
-      Array.from(element.attributes, (a) => a.value).join(' ') +
-      (tag === 'style' ? element.textContent : '');
+    const cssText =
+      (element.getAttribute('style') || '') +
+      (tag === 'style' ? element.textContent || '' : '');
     if (
       /\\|@import|@keyframes|(?:^|[;{\s])(?:-\w+-)?(?:animation|transition)\s*[:\-]/i.test(
-        style,
+        cssText,
       )
     )
       throw new ConversionError(
         'CSS animations, imported styles, and escaped CSS are unsupported. Export SMIL animation instead.',
       );
-    for (const match of style.matchAll(/url\s*\((.*?)\)/gi)) {
+    const attrAndStyle =
+      Array.from(element.attributes, (a) => a.value).join(' ') +
+      (tag === 'style' ? element.textContent || '' : '');
+    for (const match of attrAndStyle.matchAll(/url\s*\((.*?)\)/gi)) {
       if (
         !match[1]
           .trim()
@@ -119,9 +166,15 @@ export function inspect(svg: unknown): SvgMetadata {
         'Animating links, styles, or event handlers is unsupported.',
       );
     const begin = seconds(element.getAttribute('begin') || '0s');
-    const dur = seconds(element.getAttribute('dur') || '');
+    const durText = (element.getAttribute('dur') || '').trim();
+    if (tag === 'set' && (!durText || durText === 'indefinite')) {
+      duration = Math.max(duration, begin + 0.02);
+      animations++;
+      continue;
+    }
+    const dur = seconds(durText);
     if (dur <= 0) throw new ConversionError('Animation durations must be positive.');
-    const repeatText = element.getAttribute('repeatCount') || '1';
+    const repeatText = (element.getAttribute('repeatCount') || '1').trim();
     const repeats =
       repeatText === 'indefinite' ? 1 : finite(repeatText, 'Repeat count', 0.001, 10000);
     if (element.hasAttribute('end') || element.hasAttribute('repeatDur'))

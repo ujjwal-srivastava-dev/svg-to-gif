@@ -124,7 +124,13 @@ export function clearSvgBackground(root: SvgElement): void {
           .getAttribute('style')
           ?.match(/transform|clip-path|mask|display\s*:\s*none/i),
       );
-      altered ||= Array.from(parent.getElementsByTagName('animateTransform')).length > 0;
+      altered ||= [
+        'animate',
+        'animateTransform',
+        'animateColor',
+        'animateMotion',
+        'set',
+      ].some((tag) => parent!.getElementsByTagName(tag).length > 0);
       parent = parent.parentNode as SvgElement | null;
     }
     if (definition) continue;
@@ -147,7 +153,9 @@ export function clearSvgBackground(root: SvgElement): void {
       break;
     if (
       Array.from(element.getElementsByTagName('*')).some((child) =>
-        ['animate', 'animateTransform', 'set'].includes(child.localName || ''),
+        ['animate', 'animateTransform', 'animateColor', 'animateMotion', 'set'].includes(
+          child.localName || '',
+        ),
       )
     )
       break;
