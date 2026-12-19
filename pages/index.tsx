@@ -5,10 +5,10 @@ export default function Home() {
   return (
     <>
       <Head>
-        <title>SVG Studio · SVG to GIF</title>
+        <title>SVG Studio · SVG, GIF &amp; Video to GIF</title>
         <meta
           name="description"
-          content="Convert animated SVGs to transparent GIFs. Preview, adjust, and download."
+          content="Convert SVGs and videos to GIF or edit existing GIFs. Trim, resize, remove a background color, and adjust GIF quality."
         />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </Head>

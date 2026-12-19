@@ -1,6 +1,6 @@
 # SVG Studio
 
-A TypeScript, Next.js, and Tailwind app for converting static or SMIL-animated SVGs into transparent GIFs.
+A TypeScript, Next.js, and Tailwind app for editing GIFs and converting videos or static and SMIL-animated SVGs into GIFs.
 
 ## Development
 
@@ -11,7 +11,21 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3000. Choose an SVG or try the sample, adjust the export settings, and download the GIF. The default output width is 480px for faster conversions.
+Open http://localhost:3000. Choose a file or try the sample SVG, adjust the export settings, and download the GIF.
+
+## GIF editing and video conversion
+
+Drop a GIF or video onto the canvas. Both formats are processed locally in the browser, including on Vercel. The app reads video frames using the browser's built-in decoder. MP4, WebM, MOV and other formats depend on the codecs installed in your browser. Audio is omitted.
+
+- **Resize** with the same presets, aspect lock and custom dimensions used for SVGs. GIFs keep their original dimensions by default when they fit the workload limits. Larger GIFs and videos default to a 480 px bounding box.
+- **Trim** by changing Start at. Uncheck Use remaining clip to enter a source duration. Speed changes the length of the exported GIF. The frame estimate shows the output duration.
+- **Timing** defaults to the GIF's original frame delays and loop count. Delays below 20 ms are treated as 100 ms. You can resample at a fixed frame rate, adjust playback speed from 0.25× to 4× and change the number of repeats. Video defaults to 25 fps or 15 fps for sources longer than 72 seconds.
+- **Transparency** preserves existing transparent pixels. For a solid background, turn on Remove a background color, pause the preview, click the color in the image and adjust tolerance. This affects matching colors everywhere in every frame, including the subject. Select a solid or custom background to fill transparent pixels.
+- **Quality** presets change palette size and dithering. Use Advanced options to tune them individually. Each frame gets a palette with one entry reserved for transparency. Re-encoding can change colors or increase file size. Check the Exported GIF tab for actual timing and colors.
+
+The browser accepts GIFs up to 64 MiB, with up to 10,000 source frames, 800 million total patch pixels and a canvas up to 16,777,216 pixels with neither side above 8192 px. Both clip and output duration are limited to 120 seconds. The usual output dimensions, frame count and pixel limits apply. Browser exports stop at 256 MiB of encoded data. Shorter clips and smaller dimensions reduce memory use on mobile devices.
+
+SVG inspection and export still use the server. The deployment instructions, API request limits and CLI below apply to SVG files.
 
 ## Vercel deployment
 
@@ -80,7 +94,7 @@ CLI commands require development dependencies. Existing outputs are preserved un
 - Supports static shapes, gradients, masks, clipping, embedded PNG/JPEG/WebP images, and SMIL `animate`, `animateTransform`, and `set`.
 - Supports linear, discrete, and spline interpolation, repeated animation, and freeze behavior.
 - Rejects scripts, external assets, CSS animation, event-based timing, motion paths, and unsupported animation combinations.
-- Uses a shared color palette and clears previous frames to prevent trails.
+- SVG exports use a shared color palette. All exports clear previous frames to prevent trails.
 - Preserves opaque black artwork separately from transparent pixels.
 - GIF supports binary transparency. Pixels with alpha below 128 become transparent; remaining pixels become opaque. Plain SVG canvas backgrounds are replaced by the selected export background.
 
@@ -88,13 +102,13 @@ SVG uploads are limited to 10 MB on Node/Docker and a 4 MiB JSON request on Verc
 
 ## Source layout
 
-| Path          | Responsibility                                                  |
-| ------------- | --------------------------------------------------------------- |
-| `pages/`      | Next.js pages and API entry point                               |
-| `components/` | Preview, settings, and reusable form controls                   |
-| `hooks/`      | Upload, conversion, polling, and UI state                       |
-| `lib/server/` | Deployment configuration, sessions, and job lifecycle           |
-| `lib/`        | SVG validation, animation sampling, rendering, and GIF encoding |
-| `scripts/`    | CLI and verification tools                                      |
-| `styles/`     | Tailwind theme and shared styles                                |
-| `public/`     | Sample SVG                                                      |
+| Path          | Responsibility                                                 |
+| ------------- | -------------------------------------------------------------- |
+| `pages/`      | Next.js pages and API entry point                              |
+| `components/` | Preview, settings, and reusable form controls                  |
+| `hooks/`      | Upload, conversion, polling, and UI state                      |
+| `lib/server/` | Deployment configuration, sessions, and job lifecycle          |
+| `lib/`        | SVG rendering, media decoding, frame sampling and GIF encoding |
+| `scripts/`    | CLI and verification tools                                     |
+| `styles/`     | Tailwind theme and shared styles                               |
+| `public/`     | Sample SVG                                                     |

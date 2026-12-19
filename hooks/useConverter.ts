@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useMemo, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, streamGif } from '../lib/client.ts';
+import { mediaTimeline } from '../lib/media.ts';
+import { inspectMedia } from '../lib/media-frames.ts';
+import { exportMedia } from '../lib/media-export.ts';
 import { presetDimensions } from '../lib/presets.ts';
 import { errorMessage } from '../lib/errors.ts';
 import { clearSvgBackground } from '../lib/svg-background.ts';
@@ -13,42 +16,46 @@ import type {
   SessionInfo,
 } from '../lib/types.ts';
 
-export const defaults = (meta: SvgMetadata): ExportSettings => ({
-  width: Math.max(
-    16,
-    Math.round(meta.width * Math.min(1, 480 / meta.width, 480 / meta.height)),
-  ),
-  height: Math.max(
-    16,
-    Math.round(meta.height * Math.min(1, 480 / meta.width, 480 / meta.height)),
-  ),
-  fps: 25,
-  duration: Number(meta.duration.toFixed(6)),
-  start: 0,
-  colors: 256,
-  loop: 0,
-  dither: false,
-  background: 'transparent',
-  customColor: '#ffffff',
-  aspect: true,
-  autoDuration: true,
-  preset: Math.max(meta.width, meta.height) > 480 ? '480' : 'original',
-});
-const initial: ExportSettings = {
-  width: 480,
-  height: 480,
-  fps: 25,
-  duration: 1,
-  start: 0,
-  colors: 256,
-  loop: 0,
-  dither: false,
-  background: 'transparent',
-  customColor: '#ffffff',
-  aspect: true,
-  autoDuration: true,
-  preset: '480',
-};
+export function detectedDuration(source: SourceFile, start: number) {
+  const remaining =
+    source.kind === 'svg'
+      ? source.meta.duration
+      : Math.max(0, Math.min(120, source.meta.duration - start));
+  return Number(remaining.toFixed(6));
+}
+
+export function defaults(source?: SourceFile): ExportSettings {
+  const meta = source?.meta ?? { width: 480, height: 480 };
+  const gif = source?.kind === 'gif';
+  const keepOriginal =
+    gif &&
+    Math.max(meta.width, meta.height) <= 4096 &&
+    meta.width * meta.height * source.frames.length <= 800_000_000;
+  const scale = keepOriginal ? 1 : Math.min(1, 480 / meta.width, 480 / meta.height);
+  return {
+    width: Math.max(16, Math.round(meta.width * scale)),
+    height: Math.max(16, Math.round(meta.height * scale)),
+    fps: gif
+      ? 'original'
+      : source?.kind === 'video' && source.meta.duration > 72
+        ? 15
+        : 25,
+    duration: source ? detectedDuration(source, 0) : 1,
+    start: 0,
+    speed: 1,
+    colors: 256,
+    loop: gif ? source.loop : 0,
+    dither: false,
+    background: 'transparent',
+    customColor: '#ffffff',
+    removeColor: false,
+    keyColor: '#ffffff',
+    tolerance: 30,
+    aspect: true,
+    autoDuration: true,
+    preset: !source || scale < 1 ? '480' : 'original',
+  };
+}
 
 export function useConverter() {
   const [token, setToken] = useState<string | null>(null);
@@ -56,7 +63,7 @@ export function useConverter() {
   const [maxRequestBytes, setMaxRequestBytes] = useState(20 * 1024 * 1024);
   const [source, setSource] = useState<SourceFile | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [settings, setSettings] = useState<ExportSettings>(initial);
+  const [settings, setSettings] = useState<ExportSettings>(defaults());
   const [result, setResult] = useState<ExportResult | null>(null);
   const [resultTab, setResultTab] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -73,14 +80,20 @@ export function useConverter() {
     error: false,
   });
   const input = useRef<HTMLInputElement>(null);
-  const loadID = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
   const dragDepth = useRef(0);
   const exportController = useRef<AbortController | null>(null);
   const [previewKey, setPreviewKey] = useState(0);
   const locked = busy || loading;
   const tell = (text: string, error = false) => setNotice({ text, error });
   const set = <K extends keyof ExportSettings>(name: K, value: ExportSettings[K]) =>
-    setSettings((s) => ({ ...s, [name]: value }));
+    setSettings((s) => ({
+      ...s,
+      [name]: value,
+      ...(source && name === 'start' && s.autoDuration
+        ? { duration: detectedDuration(source, Number(value)) }
+        : {}),
+    }));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,19 +102,26 @@ export function useConverter() {
         setToken(session.token);
         setMode(session.mode);
         setMaxRequestBytes(session.maxRequestBytes);
-        setNotice({ text: 'Ready. Choose an SVG or try the sample.', error: false });
+        if (!loadController.current)
+          setNotice({ text: 'Ready. Choose a file or try the sample.', error: false });
       })
       .catch((error) => {
-        if (!(error instanceof Error && error.name === 'AbortError'))
+        if (
+          !loadController.current &&
+          !(error instanceof Error && error.name === 'AbortError')
+        )
           setNotice({
-            text: 'Cannot connect to the converter. Please reload the page or try again shortly.',
+            text: 'SVG service unavailable. GIF and video exports still work locally.',
             error: true,
           });
       });
     return () => controller.abort();
   }, []);
   useEffect(() => {
-    if (!source) return;
+    if (source?.kind !== 'svg') {
+      setPreview(null);
+      return;
+    }
     const document = new DOMParser().parseFromString(source.svg, 'image/svg+xml');
     const root = document.documentElement;
     clearSvgBackground(root);
@@ -121,13 +141,23 @@ export function useConverter() {
   useEffect(() => {
     setResult(null);
     setResultTab(false);
-  }, [settings.background, settings.customColor]);
+  }, [
+    source?.kind === 'svg' ? null : settings,
+    settings.background,
+    settings.customColor,
+  ]);
   useEffect(() => {
     return () => {
       if (result?.url.startsWith('blob:')) URL.revokeObjectURL(result.url);
     };
   }, [result]);
-  useEffect(() => () => exportController.current?.abort(), []);
+  useEffect(
+    () => () => {
+      loadController.current?.abort();
+      exportController.current?.abort();
+    },
+    [],
+  );
   useEffect(() => {
     const prevent = (event: DragEvent) => event.preventDefault();
     window.addEventListener('dragover', prevent);
@@ -170,7 +200,7 @@ export function useConverter() {
         if (job.state === 'done' && job.result) {
           setResult({ ...job.result, url: `/api/jobs/${jobId}/download` });
           setResultTab(true);
-          setNotice({ text: 'Your GIF is ready. Download it below.', error: false });
+          tell('Ready to export.');
           finish();
           return;
         }
@@ -210,41 +240,57 @@ export function useConverter() {
   }, [jobId, token]);
 
   async function loadFile(file: File | undefined) {
-    if (!file || locked || !token) return;
-    if (!file.name.toLowerCase().endsWith('.svg'))
-      return tell('Choose a file with an .svg extension.', true);
-    if (file.size > Math.min(10 * 1024 * 1024, maxRequestBytes))
+    if (!file || locked) return;
+    if (input.current) input.current.value = '';
+    const isSvg = /\.svg$/i.test(file.name);
+    if (
+      !isSvg &&
+      !/\.(gif|mp4|webm|mov|m4v|ogv|mkv)$/i.test(file.name) &&
+      !file.type.startsWith('video/')
+    )
+      return tell('Choose an SVG, GIF, or video file.', true);
+    if (isSvg && !token) return tell('SVG service unavailable. Try again shortly.', true);
+    if (isSvg && file.size > Math.min(10 * 1024 * 1024, maxRequestBytes))
       return tell(
         `Choose an SVG smaller than ${Math.min(10, maxRequestBytes / 1024 / 1024)} MB.`,
         true,
       );
-    const id = ++loadID.current;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
+    const { signal } = controller;
     setLoading(true);
-    tell('Reading SVG dimensions and animation…');
+    tell('Reading dimensions and animation…');
     try {
-      const svg = await file.text();
-      const meta = await api<SvgMetadata>(
-        '/api/inspect',
-        token,
-        { svg },
-        undefined,
-        maxRequestBytes,
-      );
-      if (id !== loadID.current) return;
-      setSource({ svg, meta, name: file.name, size: file.size });
-      setSettings(defaults(meta));
+      let next: SourceFile;
+      if (isSvg) {
+        const svg = await file.text();
+        const meta = await api<SvgMetadata>(
+          '/api/inspect',
+          token,
+          { svg },
+          signal,
+          maxRequestBytes,
+        );
+        next = { kind: 'svg', svg, meta, name: file.name, size: file.size };
+      } else next = await inspectMedia(file, signal);
+      if (signal.aborted) return;
+      setSource(next);
+      setPreviewKey((key) => key + 1);
+      setSettings(defaults(next));
       setResult(null);
       setResultTab(false);
       tell(
-        meta.animations
-          ? 'Animation detected. Ready to export.'
-          : 'Static SVG detected. Your GIF will contain one frame.',
+        next.kind !== 'svg'
+          ? 'Processed on this device. Your file stays in this browser.'
+          : next.meta.animations
+            ? 'Animation detected. Ready to export.'
+            : 'Static SVG detected. Your GIF will contain one frame.',
       );
     } catch (error) {
-      if (id === loadID.current) tell(errorMessage(error), true);
+      if (!signal.aborted) tell(errorMessage(error), true);
     } finally {
-      if (id === loadID.current) setLoading(false);
-      if (input.current) input.current.value = '';
+      if (!signal.aborted) setLoading(false);
     }
   }
   async function sample() {
@@ -287,9 +333,19 @@ export function useConverter() {
   const width = Number(settings.width);
   const height = Number(settings.height);
   const duration = Number(settings.duration);
-  const frames = source?.meta.animations
-    ? Math.max(1, Math.round(duration * Number(settings.fps)))
-    : 1;
+  const media = source && source.kind !== 'svg' ? source : null;
+  const timeline = useMemo(
+    () => (media ? mediaTimeline(media, settings) : null),
+    [media, settings],
+  );
+  const outputDuration = timeline
+    ? timeline.reduce((sum, f) => sum + f.delay, 0) / 100
+    : duration;
+  const frames = timeline
+    ? timeline.length
+    : source?.meta.animations
+      ? Math.max(1, Math.round(duration * Number(settings.fps)))
+      : 1;
   const tooLarge = frames > 1800 || width * height * frames > 800000000;
   const invalid =
     !Number.isInteger(width) ||
@@ -303,17 +359,21 @@ export function useConverter() {
     duration > 120 ||
     !Number.isFinite(Number(settings.start)) ||
     Number(settings.start) < 0 ||
-    Number(settings.start) > 3600;
+    settings.start === '' ||
+    (media ? !frames : Number(settings.start) > 3600);
   const estimate = !source
-    ? 'Choose an SVG to see export details.'
+    ? 'Choose a file to see export details.'
     : tooLarge
       ? 'Export is too large. Reduce size, frame rate, or duration.'
-      : invalid
-        ? 'Set valid dimensions, duration, and start time.'
-        : `${width} × ${height} px · ${frames} ${frames === 1 ? 'frame' : 'frames'} · ${duration.toFixed(2)} sec`;
+      : media && !frames
+        ? 'Keep the clip within the source and the GIF between 0.02 and 120 seconds.'
+        : invalid
+          ? 'Set valid dimensions, duration, and start time.'
+          : `${width} × ${height} px · ${frames} ${frames === 1 ? 'frame' : 'frames'} · ${outputDuration.toFixed(2)} sec`;
   async function convert(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!source || locked || invalid || tooLarge || !token) return;
+    if (!source || locked || invalid || tooLarge || (source.kind === 'svg' && !token))
+      return;
     setBusy(true);
     setResult(null);
     setResultTab(false);
@@ -333,22 +393,25 @@ export function useConverter() {
         settings.background === 'custom' ? settings.customColor : settings.background,
     };
     try {
-      if (mode === 'stream') {
+      if (source.kind !== 'svg' || mode === 'stream') {
         const controller = new AbortController();
         exportController.current = controller;
         try {
-          const output = await streamGif(
-            { svg: source.svg, options },
-            token,
-            maxRequestBytes,
-            controller.signal,
-            setProgress,
-          );
+          const output =
+            source.kind !== 'svg'
+              ? await exportMedia(source, settings, controller.signal, setProgress)
+              : await streamGif(
+                  { svg: source.svg, options },
+                  token!,
+                  maxRequestBytes,
+                  controller.signal,
+                  setProgress,
+                );
           if (!controller.signal.aborted) {
             setResult({ ...output.result, url: URL.createObjectURL(output.blob) });
             setResultTab(true);
             setProgress({ progress: 1, message: 'GIF ready' });
-            tell('Your GIF is ready. Preview it here or download below.');
+            tell('Ready to export.');
           }
         } finally {
           exportController.current = null;
@@ -395,6 +458,8 @@ export function useConverter() {
     maxInputMB: Math.min(10, maxRequestBytes / 1024 / 1024),
     source,
     preview,
+    previewKey,
+    media,
     settings,
     result,
     resultTab,
@@ -404,7 +469,10 @@ export function useConverter() {
     progress,
     cancelling,
     dragging,
-    notice,
+    notice:
+      result && !notice.error
+        ? { text: 'Your GIF is ready. Preview it here or download below.', error: false }
+        : notice,
     input,
     dragDepth,
     locked,

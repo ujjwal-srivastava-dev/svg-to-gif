@@ -60,14 +60,28 @@ export interface WorkerUpdate extends ConversionProgress {
   result?: ConversionResult;
 }
 
-export interface SourceFile {
-  svg: string;
+interface SourceInfo {
   meta: SvgMetadata;
   name: string;
   size: number;
 }
 
+export type GifSource = SourceInfo & {
+  kind: 'gif';
+  frames: Parameters<typeof import('gifuct-js').decompressFrame>[0][];
+  table: import('gifuct-js').ParsedGif['gct'];
+  ends: number[];
+  loop: number;
+};
+
+export type MediaSource = GifSource | (SourceInfo & { kind: 'video'; file: File });
+export type SourceFile = MediaSource | (SourceInfo & { kind: 'svg'; svg: string });
+
 export interface ExportSettings {
+  speed: number;
+  removeColor: boolean;
+  keyColor: string;
+  tolerance: number;
   width: number | string;
   height: number | string;
   duration: number | string;

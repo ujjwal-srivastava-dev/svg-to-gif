@@ -1,3 +1,19 @@
+// Preserve close shades in frames that already fit the GIF color budget.
+export function framePalette(pixels: Uint8Array, maxColors: number) {
+  const seen = new Set<number>();
+  const palette = [[0, 0, 0]];
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128) continue;
+    const key = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+    if (seen.has(key)) continue;
+    if (palette.length === maxColors) return makePalette([pixels], maxColors);
+    seen.add(key);
+    palette.push([pixels[i], pixels[i + 1], pixels[i + 2]]);
+  }
+  if (palette.length === 1) palette.push([0, 0, 0]);
+  return palette;
+}
+
 export function makePalette(samples: Uint8Array[], maxColors: number): number[][] {
   const histogram = new Map<number, number[]>();
   for (const data of samples) {
@@ -124,24 +140,37 @@ export function indexFrame(
   return indexed;
 }
 
-function word(n: number): Buffer {
-  return Buffer.from([n & 255, (n >> 8) & 255]);
+// Shared by the Node SVG renderer and the browser's GIF/video worker.
+function concat(parts: Uint8Array[]) {
+  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
 }
 
-function lzw(indices: Uint8Array, minBits: number): Buffer {
+function word(n: number) {
+  return new Uint8Array([n & 255, (n >> 8) & 255]);
+}
+
+function lzw(indices: Uint8Array, minBits: number) {
   const clear = 1 << minBits;
   const end = clear + 1;
   let size = minBits + 1;
   let next = end + 1;
   let bits = 0;
   let bitCount = 0;
-  const bytes: number[] = [];
+  // At most one 12-bit code per pixel plus dictionary resets and end codes.
+  const bytes = new Uint8Array(indices.length * 2 + 8);
+  let length = 0;
   const dictionary = new Map<number, number>();
   function emit(code: number) {
     bits |= code << bitCount;
     bitCount += size;
     while (bitCount >= 8) {
-      bytes.push(bits & 255);
+      bytes[length++] = bits & 255;
       bits >>>= 8;
       bitCount -= 8;
     }
@@ -170,14 +199,24 @@ function lzw(indices: Uint8Array, minBits: number): Buffer {
   emit(prefix);
   if (next > (1 << size) - 1 && size < 12) size++;
   emit(end);
-  if (bitCount) bytes.push(bits & 255);
-  const blocks = [Buffer.from([minBits])];
-  for (let i = 0; i < bytes.length; i += 255) {
-    const part = Buffer.from(bytes.slice(i, i + 255));
-    blocks.push(Buffer.from([part.length]), part);
+  if (bitCount) bytes[length++] = bits & 255;
+  const blocks = new Uint8Array(2 + length + Math.ceil(length / 255));
+  blocks[0] = minBits;
+  let offset = 1;
+  for (let i = 0; i < length; i += 255) {
+    const part = bytes.subarray(i, Math.min(length, i + 255));
+    blocks[offset++] = part.length;
+    blocks.set(part, offset);
+    offset += part.length;
   }
-  blocks.push(Buffer.from([0]));
-  return Buffer.concat(blocks);
+  return blocks;
+}
+
+function colorTable(palette: number[][]) {
+  const bits = Math.max(1, Math.ceil(Math.log2(palette.length)));
+  const table = new Uint8Array((1 << bits) * 3);
+  palette.forEach((color, i) => table.set(color, i * 3));
+  return { bits, table };
 }
 
 export function gifHeader(
@@ -185,26 +224,24 @@ export function gifHeader(
   height: number,
   palette: number[][],
   loop: number,
-): Buffer {
-  const bits = Math.max(1, Math.ceil(Math.log2(palette.length)));
-  const table = Buffer.alloc((1 << bits) * 3);
-  palette.forEach((color, i) => table.set(color, i * 3));
+) {
+  const { bits, table } = colorTable(palette);
   const header = [
-    Buffer.from('GIF89a'),
+    new TextEncoder().encode('GIF89a'),
     word(width),
     word(height),
-    Buffer.from([0x80 | 0x70 | (bits - 1), 0, 0]),
+    new Uint8Array([0x80 | 0x70 | (bits - 1), 0, 0]),
     table,
   ];
   if (loop >= 0)
     header.push(
-      Buffer.from([0x21, 0xff, 11]),
-      Buffer.from('NETSCAPE2.0'),
-      Buffer.from([3, 1]),
+      new Uint8Array([0x21, 0xff, 11]),
+      new TextEncoder().encode('NETSCAPE2.0'),
+      new Uint8Array([3, 1]),
       word(loop),
-      Buffer.from([0]),
+      new Uint8Array([0]),
     );
-  return Buffer.concat(header);
+  return concat(header);
 }
 
 export function gifFrame(
@@ -214,17 +251,20 @@ export function gifFrame(
   palette: number[][],
   delay: number,
   transparent: boolean,
-): Buffer {
-  return Buffer.concat([
-    Buffer.from([0x21, 0xf9, 4, (2 << 2) | (transparent ? 1 : 0)]),
+  localPalette = false,
+) {
+  const local = localPalette ? colorTable(palette) : null;
+  return concat([
+    new Uint8Array([0x21, 0xf9, 4, (2 << 2) | (transparent ? 1 : 0)]),
     word(delay),
-    Buffer.from([0, 0]),
-    Buffer.from([0x2c]),
+    new Uint8Array([0, 0]),
+    new Uint8Array([0x2c]),
     word(0),
     word(0),
     word(width),
     word(height),
-    Buffer.from([0]),
+    new Uint8Array([local ? 0x80 | (local.bits - 1) : 0]),
+    ...(local ? [local.table] : []),
     lzw(indices, Math.max(2, Math.ceil(Math.log2(palette.length)))),
   ]);
 }

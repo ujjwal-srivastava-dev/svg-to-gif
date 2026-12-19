@@ -1,5 +1,5 @@
 import type { ConverterController } from '../hooks/useConverter.ts';
-import { defaults } from '../hooks/useConverter.ts';
+import { defaults, detectedDuration } from '../hooks/useConverter.ts';
 import { presetDimensions, resolutionPresets } from '../lib/presets.ts';
 import { Field, Check } from './FormControls';
 
@@ -10,6 +10,7 @@ export default function ExportSettings({
 }) {
   const {
     source,
+    media,
     settings,
     locked,
     setSettings,
@@ -32,6 +33,20 @@ export default function ExportSettings({
     notice,
     mode,
   } = controller;
+  const startField = (
+    <Field label="Start at (sec)">
+      <input
+        className="field"
+        type="number"
+        min="0"
+        max={media ? media.meta.duration : 3600}
+        step="any"
+        required
+        value={settings.start}
+        onChange={(e) => set('start', e.target.value)}
+      />
+    </Field>
+  );
   return (
     <aside className="panel">
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-5">
@@ -40,7 +55,7 @@ export default function ExportSettings({
           type="button"
           className="text-button"
           disabled={!source || locked}
-          onClick={() => setSettings(defaults(source!.meta))}
+          onClick={() => setSettings(defaults(source!))}
         >
           Reset
         </button>
@@ -105,6 +120,24 @@ export default function ExportSettings({
           </p>
           <div className="my-5 border-t border-white/10" />
           <div className="grid grid-cols-2 gap-3">
+            {media && (
+              <>
+                {startField}
+                <Field label="Speed">
+                  <select
+                    className="field"
+                    value={settings.speed}
+                    onChange={(e) => set('speed', Number(e.target.value))}
+                  >
+                    {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n}×
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
             <Field label="Frame rate (fps)">
               <select
                 className="field"
@@ -112,13 +145,16 @@ export default function ExportSettings({
                 onChange={(e) => set('fps', e.target.value)}
               >
                 {[
+                  ...(media?.kind === 'gif' ? [['original', 'Original']] : []),
                   [10, 'compact'],
+                  ...(media ? [[15, 'light']] : []),
                   [20, 'balanced'],
                   [25, 'smooth'],
+                  ...(media ? [[30, 'fluid']] : []),
                   [50, 'extra smooth'],
                 ].map(([n, name]) => (
                   <option value={n} key={n}>
-                    {n} · {name}
+                    {n === 'original' ? name : `${n} · ${name}`}
                   </option>
                 ))}
               </select>
@@ -144,13 +180,79 @@ export default function ExportSettings({
                 ...s,
                 autoDuration: e.target.checked,
                 ...(e.target.checked
-                  ? { duration: Number(source!.meta.duration.toFixed(6)) }
+                  ? { duration: detectedDuration(source!, Number(s.start)) }
                   : {}),
               }))
             }
           >
-            Use detected duration
+            {media ? 'Use remaining clip (up to 120s)' : 'Use detected duration'}
           </Check>
+          {media && (
+            <>
+              <Field label="GIF quality">
+                <select
+                  className="field"
+                  value={
+                    settings.dither && Number(settings.colors) === 256
+                      ? 'high'
+                      : !settings.dither && Number(settings.colors) === 256
+                        ? 'standard'
+                        : !settings.dither && Number(settings.colors) === 64
+                          ? 'small'
+                          : 'custom'
+                  }
+                  onChange={(e) => {
+                    const quality = e.target.value;
+                    setSettings((s) => ({
+                      ...s,
+                      colors: quality === 'small' ? 64 : 256,
+                      dither: quality === 'high',
+                    }));
+                  }}
+                >
+                  <option value="standard">Standard · 256 colors</option>
+                  <option value="high">Smooth gradients · 256 + dither</option>
+                  <option value="small">Compact · 64 colors</option>
+                  <option value="custom" disabled>
+                    Custom · advanced options
+                  </option>
+                </select>
+              </Field>
+              <div className="my-1 border-t border-white/10 pt-4">
+                <Check
+                  checked={settings.removeColor}
+                  onChange={(e) => set('removeColor', e.target.checked)}
+                >
+                  Remove a background color
+                </Check>
+                {settings.removeColor && (
+                  <>
+                    <div className="mb-3 flex items-center gap-3 text-sm text-slate-300">
+                      <input
+                        type="color"
+                        aria-label="Color to remove"
+                        className="h-10 w-12 rounded"
+                        value={settings.keyColor}
+                        onChange={(e) => set('keyColor', e.target.value)}
+                      />
+                      <span>{settings.keyColor.toUpperCase()}</span>
+                      <span className="text-xs text-slate-400">or click the preview</span>
+                    </div>
+                    <Field label={`Tolerance · ${settings.tolerance}`}>
+                      <input
+                        type="range"
+                        className="mt-2 mb-4 w-full accent-accent"
+                        min="0"
+                        max="200"
+                        value={settings.tolerance}
+                        onChange={(e) => set('tolerance', Number(e.target.value))}
+                      />
+                    </Field>
+                  </>
+                )}
+              </div>
+            </>
+          )}
           <Field label="Background">
             <div className="flex gap-2">
               <select
@@ -176,25 +278,24 @@ export default function ExportSettings({
             </div>
           </Field>
           <p className="mb-5 text-xs leading-relaxed text-slate-400">
-            Preview updates immediately. Transparent clears the SVG canvas background;
-            white, black, or a custom color replaces it. Artwork colors stay intact.
+            {media ? (
+              settings.removeColor ? (
+                'Matching pixels across the entire clip become transparent or take the chosen background color.'
+              ) : (
+                'Transparent keeps existing transparency. For an opaque background, enable color removal above.'
+              )
+            ) : (
+              <>
+                Preview updates immediately. Transparent clears the SVG canvas background;
+                white, black, or a custom color replaces it. Artwork colors stay intact.
+              </>
+            )}
           </p>
           <details className="border-y border-white/10">
             <summary className="py-4 text-sm">Advanced options</summary>
             <div className="pt-2">
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Start at (sec)">
-                  <input
-                    className="field"
-                    type="number"
-                    min="0"
-                    max="3600"
-                    step="any"
-                    required
-                    value={settings.start}
-                    onChange={(e) => set('start', e.target.value)}
-                  />
-                </Field>
+              <div className={media ? '' : 'grid grid-cols-2 gap-3'}>
+                {!media && startField}
                 <Field label="Palette">
                   <select
                     className="field"
@@ -216,6 +317,9 @@ export default function ExportSettings({
                   onChange={(e) => set('loop', e.target.value)}
                 >
                   {[
+                    ...(media?.kind === 'gif' && ![-1, 0, 1, 2, 4].includes(media.loop)
+                      ? [[media.loop, `Play ${media.loop + 1} times`]]
+                      : []),
                     [0, 'Loop forever'],
                     [-1, 'Play once'],
                     [1, 'Play twice'],
@@ -245,9 +349,9 @@ export default function ExportSettings({
         <button
           type="submit"
           className="primary w-full"
-          disabled={!source || !token || locked || invalid || tooLarge}
+          disabled={!source || (!media && !token) || locked || invalid || tooLarge}
         >
-          {busy ? 'Converting…' : loading ? 'Reading SVG…' : 'Convert to GIF'}
+          {busy ? 'Converting…' : loading ? 'Reading file…' : 'Convert to GIF'}
         </button>
       </form>
       {busy && (
@@ -266,7 +370,7 @@ export default function ExportSettings({
           <button
             type="button"
             className="text-button"
-            disabled={(mode !== 'stream' && !jobId) || cancelling}
+            disabled={(!media && mode !== 'stream' && !jobId) || cancelling}
             onClick={cancel}
           >
             {cancelling ? 'Cancelling…' : 'Cancel export'}
@@ -276,7 +380,10 @@ export default function ExportSettings({
       {result && (
         <a
           href={result.url}
-          download={source!.name.replace(/\.svg$/i, '') + '.gif'}
+          download={
+            source!.name.replace(/\.[^.]+$/, '') +
+            (media?.kind === 'gif' ? '-edited.gif' : '.gif')
+          }
           className="mx-5 mt-4 block rounded-xl border border-accent px-4 py-3 text-center text-sm font-semibold text-accent transition hover:bg-accent/10"
         >
           Download GIF ↓
