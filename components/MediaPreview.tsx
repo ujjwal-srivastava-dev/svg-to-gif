@@ -1,3 +1,4 @@
+import { canPickColor } from '../lib/media.ts';
 import { useEffect, useRef, useState } from 'react';
 import { canvasContext, openFrames, renderFrame } from '../lib/media-frames.ts';
 import type { ExportSettings, MediaSource } from '../lib/types.ts';
@@ -86,9 +87,9 @@ export default function MediaPreview({
       <canvas
         ref={canvas}
         aria-label="Clip preview"
-        className={`max-h-full max-w-full ${settings.removeColor && !busy ? 'cursor-crosshair' : ''}`}
+        className={`max-h-full max-w-full ${canPickColor(settings) && !busy ? 'cursor-crosshair' : ''}`}
         onClick={(event) => {
-          if (!settings.removeColor || busy) return;
+          if (!canPickColor(settings) || busy) return;
           const element = event.currentTarget;
           const box = element.getBoundingClientRect();
           const pixel = element

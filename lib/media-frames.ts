@@ -134,6 +134,6 @@ export function renderFrame(
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(frame, 0, 0, width, height);
   const image = ctx.getImageData(0, 0, width, height);
-  applyBackground(image.data, settings);
+  applyBackground(image.data, width, settings);
   return image;
 }

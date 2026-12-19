@@ -79,7 +79,9 @@ export type SourceFile = MediaSource | (SourceInfo & { kind: 'svg'; svg: string 
 
 export interface ExportSettings {
   speed: number;
-  removeColor: boolean;
+  removal: 'none' | 'outer' | 'all';
+  autoEdgeColor: boolean;
+  innerColor: string | null;
   keyColor: string;
   tolerance: number;
   width: number | string;

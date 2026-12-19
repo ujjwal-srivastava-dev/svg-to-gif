@@ -1,3 +1,4 @@
+import { canPickColor } from '../lib/media.ts';
 import type { ConverterController } from '../hooks/useConverter.ts';
 import { defaults, detectedDuration } from '../hooks/useConverter.ts';
 import { presetDimensions, resolutionPresets } from '../lib/presets.ts';
@@ -220,35 +221,78 @@ export default function ExportSettings({
               </Field>
               <div className="my-1 border-t border-white/10 pt-4">
                 <Check
-                  checked={settings.removeColor}
-                  onChange={(e) => set('removeColor', e.target.checked)}
+                  checked={settings.removal === 'outer'}
+                  onChange={(e) => set('removal', e.target.checked ? 'outer' : 'none')}
                 >
-                  Remove a background color
+                  Remove outer background
                 </Check>
-                {settings.removeColor && (
-                  <>
-                    <div className="mb-3 flex items-center gap-3 text-sm text-slate-300">
-                      <input
-                        type="color"
-                        aria-label="Color to remove"
-                        className="h-10 w-12 rounded"
-                        value={settings.keyColor}
-                        onChange={(e) => set('keyColor', e.target.value)}
-                      />
-                      <span>{settings.keyColor.toUpperCase()}</span>
-                      <span className="text-xs text-slate-400">or click the preview</span>
-                    </div>
-                    <Field label={`Tolerance · ${settings.tolerance}`}>
-                      <input
-                        type="range"
-                        className="mt-2 mb-4 w-full accent-accent"
-                        min="0"
-                        max="200"
-                        value={settings.tolerance}
-                        onChange={(e) => set('tolerance', Number(e.target.value))}
-                      />
-                    </Field>
-                  </>
+                {settings.removal === 'outer' ? (
+                  <div className="mb-4 rounded-lg border border-white/10 bg-black/10 px-3 pt-3">
+                    <p className="mb-3 text-xs leading-relaxed text-slate-300">
+                      Removes matching areas connected to the frame edges. Enable fill to
+                      recolor enclosed matches and holes.
+                    </p>
+                    <Check
+                      checked={settings.autoEdgeColor}
+                      onChange={(e) => set('autoEdgeColor', e.target.checked)}
+                    >
+                      Detect edge color per frame
+                    </Check>
+                    <Check
+                      checked={settings.innerColor !== null}
+                      onChange={(e) =>
+                        set('innerColor', e.target.checked ? '#ffffff' : null)
+                      }
+                    >
+                      Fill enclosed areas
+                    </Check>
+                    {settings.innerColor && (
+                      <label className="mb-3 flex items-center gap-3 text-sm text-slate-300">
+                        <input
+                          type="color"
+                          className="h-10 w-12 rounded"
+                          value={settings.innerColor}
+                          onChange={(e) => set('innerColor', e.target.value)}
+                        />
+                        Inside color
+                        <span className="text-xs">
+                          {settings.innerColor.toUpperCase()}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                ) : (
+                  <Check
+                    checked={settings.removal === 'all'}
+                    onChange={(e) => set('removal', e.target.checked ? 'all' : 'none')}
+                  >
+                    Remove a background color
+                  </Check>
+                )}
+                {canPickColor(settings) && (
+                  <div className="mb-3 flex items-center gap-3 text-sm text-slate-300">
+                    <input
+                      type="color"
+                      aria-label="Color to remove"
+                      className="h-10 w-12 rounded"
+                      value={settings.keyColor}
+                      onChange={(e) => set('keyColor', e.target.value)}
+                    />
+                    <span>{settings.keyColor.toUpperCase()}</span>
+                    <span className="text-xs text-slate-400">or click the preview</span>
+                  </div>
+                )}
+                {settings.removal !== 'none' && (
+                  <Field label={`Tolerance · ${settings.tolerance}`}>
+                    <input
+                      type="range"
+                      className="mt-2 mb-4 w-full accent-accent"
+                      min="0"
+                      max="200"
+                      value={settings.tolerance}
+                      onChange={(e) => set('tolerance', Number(e.target.value))}
+                    />
+                  </Field>
                 )}
               </div>
             </>
@@ -279,7 +323,9 @@ export default function ExportSettings({
           </Field>
           <p className="mb-5 text-xs leading-relaxed text-slate-400">
             {media ? (
-              settings.removeColor ? (
+              settings.removal === 'outer' ? (
+                'Choose Transparent to clear the outside, or a color to replace it. Lower tolerance if the removal spreads into the subject.'
+              ) : settings.removal === 'all' ? (
                 'Matching pixels across the entire clip become transparent or take the chosen background color.'
               ) : (
                 'Transparent keeps existing transparency. For an opaque background, enable color removal above.'

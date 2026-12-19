@@ -13,6 +13,8 @@ import { gifFrame, gifHeader } from '../lib/gif.ts';
 import { presetDimensions } from '../lib/presets.ts';
 import { streamGif } from '../lib/client.ts';
 import { clearSvgBackground } from '../lib/svg-background.ts';
+import { defaults } from '../hooks/useConverter.ts';
+import { applyBackground } from '../lib/media.ts';
 import type { ExportEvent, JobSnapshot } from '../lib/types.ts';
 import { httpClient } from './http-client.ts';
 
@@ -565,4 +567,79 @@ test('bundled sample animation renders and changes between frames', async (conte
     data.subarray(0, 160 * 160 * 4),
     data.subarray(7 * 160 * 160 * 4, 8 * 160 * 160 * 4),
   );
+});
+
+test('outer removal preserves enclosed lettering and detects a new edge color per frame', () => {
+  const settings = { ...defaults(), removal: 'outer' as const };
+  for (const color of [
+    [255, 255, 255, 255],
+    [20, 180, 100, 255],
+  ]) {
+    const frame = new Uint8ClampedArray(7 * 5 * 4);
+    const purple = [100, 50, 200, 255];
+    for (let p = 0; p < 35; p++) {
+      const x = p % 7;
+      const y = Math.floor(p / 7);
+      const outline = y > 0 && y < 4 && x > 1 && x < 5 && p !== 17;
+      frame.set(outline ? purple : color, p * 4);
+    }
+    const pixels = frame.slice();
+    applyBackground(pixels, 7, settings);
+    assert.equal(pixels[3], 0);
+    assert.deepEqual([...pixels.slice(16 * 4, 18 * 4)], [...purple, ...color]);
+    applyBackground(frame, 7, {
+      ...settings,
+      innerColor: '#ffd600',
+      background: '#112233',
+    });
+    assert.deepEqual([...frame.slice(0, 4)], [17, 34, 51, 255]);
+    assert.deepEqual([...frame.slice(16 * 4, 18 * 4)], [...purple, 255, 214, 0, 255]);
+  }
+});
+
+test('manual outer removal respects tolerance, diagonal boundaries and transparent holes', () => {
+  const settings = {
+    ...defaults(),
+    removal: 'outer' as const,
+    autoEdgeColor: false,
+    tolerance: 5,
+  };
+  const white = [255, 255, 250, 255],
+    wall = [0, 0, 0, 255];
+  const pixels = new Uint8ClampedArray([
+    ...white,
+    ...wall,
+    ...white,
+    ...wall,
+    ...white,
+    ...wall,
+    ...white,
+    ...wall,
+    255,
+    255,
+    249,
+    255,
+  ]);
+  const all = pixels.slice();
+  applyBackground(pixels, 3, settings);
+  assert.deepEqual(
+    [...pixels.filter((_, i) => i % 4 === 3)],
+    [0, 255, 0, 255, 255, 255, 0, 255, 255],
+  );
+  applyBackground(all, 3, { ...settings, removal: 'all' });
+  assert.equal(all[4 * 4 + 3], 0);
+  assert.equal(all[8 * 4 + 3], 255);
+  pixels[4 * 4 + 3] = 0;
+  applyBackground(pixels, 3, { ...settings, innerColor: '#abcdef' });
+  assert.deepEqual([...pixels.slice(16, 20)], [171, 205, 239, 255]);
+  assert.equal(pixels[3], 0);
+});
+
+test('automatic removal protects artwork touching a transparent perimeter', () => {
+  const pixels = new Uint8ClampedArray(5 * 3 * 4);
+  const bar = [180, 30, 0, 255];
+  for (const p of [2, 7, 12]) pixels.set(bar, p * 4);
+  const before = pixels.slice();
+  applyBackground(pixels, 5, { ...defaults(), removal: 'outer' });
+  assert.deepEqual(pixels, before);
 });

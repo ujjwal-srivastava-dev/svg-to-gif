@@ -1,3 +1,4 @@
+import { canPickColor } from '../lib/media.ts';
 import MediaPreview from './MediaPreview';
 import type { ConverterController } from '../hooks/useConverter.ts';
 import { bytes } from '../lib/client.ts';
@@ -160,7 +161,7 @@ export default function PreviewPanel({
               ? 'Transparent (checkerboard)'
               : background.toUpperCase()}
             .{' '}
-            {media && settings.removeColor
+            {media && canPickColor(settings)
               ? 'Click the image to pick a color to remove.'
               : 'Export to check GIF timing and colors.'}
           </span>

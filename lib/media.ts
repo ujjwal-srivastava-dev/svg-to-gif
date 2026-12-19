@@ -168,16 +168,121 @@ function rgb(color: string) {
   return [n >> 16, (n >> 8) & 255, n & 255];
 }
 
-export function applyBackground(pixels: Uint8ClampedArray, settings: ExportSettings) {
+// Use the actual render width. The live preview may be smaller than the export.
+function visitBorder(count: number, width: number, visit: (pixel: number) => void) {
+  for (let x = 0; x < width; x++) {
+    visit(x);
+    if (count > width) visit(count - width + x);
+  }
+  for (let row = width; row < count - width; row += width) {
+    visit(row);
+    if (width > 1) visit(row + width - 1);
+  }
+}
+
+function edgeColor(pixels: Uint8ClampedArray, width: number) {
+  // Group nearby shades so compression noise doesn't outweigh a flat background.
+  const bins = new Map<number, number[]>();
+  let dominant = [0, 0, 0, 0];
+  let transparent = 0;
+  visitBorder(pixels.length / 4, width, (pixel) => {
+    const i = pixel * 4;
+    if (pixels[i + 3] < 128) {
+      transparent++;
+      return;
+    }
+    const r = pixels[i],
+      g = pixels[i + 1],
+      b = pixels[i + 2];
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    let bin = bins.get(key);
+    if (!bin) {
+      bin = [0, 0, 0, 0];
+      bins.set(key, bin);
+    }
+    bin[0] += r;
+    bin[1] += g;
+    bin[2] += b;
+    bin[3]++;
+    if (bin[3] > dominant[3]) dominant = bin;
+  });
+  // Don't infer a key from a subject that touches an otherwise transparent edge.
+  if (transparent >= dominant[3]) return null;
+  return dominant.slice(0, 3).map((sum) => Math.round(sum / dominant[3]));
+}
+
+function removeOuterBackground(
+  pixels: Uint8ClampedArray,
+  width: number,
+  settings: ExportSettings,
+) {
+  const key = settings.autoEdgeColor ? edgeColor(pixels, width) : rgb(settings.keyColor);
+  const threshold = settings.tolerance ** 2;
+  const count = pixels.length / 4;
+  const mask = new Uint8Array(count);
+  let matches = 0;
+  for (let p = 0; p < count; p++) {
+    const i = p * 4;
+    if (
+      pixels[i + 3] < 128 ||
+      (key &&
+        (pixels[i] - key[0]) ** 2 +
+          (pixels[i + 1] - key[1]) ** 2 +
+          (pixels[i + 2] - key[2]) ** 2 <=
+          threshold)
+    ) {
+      mask[p] = 1;
+      matches++;
+    }
+  }
+
+  // Only matching pixels reached from the perimeter are exterior. Four neighbors
+  // keep diagonally touching outlines sealed. Mark on enqueue to bound the queue.
+  const queue = new Uint32Array(matches);
+  let end = 0;
+  function visit(p: number) {
+    if (mask[p] !== 1) return;
+    mask[p] = 2;
+    pixels[p * 4 + 3] = 0;
+    queue[end++] = p;
+  }
+  visitBorder(count, width, visit);
+  for (let j = 0; j < end; j++) {
+    const p = queue[j];
+    if (p >= width) visit(p - width);
+    if (p + width < count) visit(p + width);
+    if (p % width > 0) visit(p - 1);
+    if (p % width < width - 1) visit(p + 1);
+  }
+  if (settings.innerColor) {
+    const color = [...rgb(settings.innerColor), 255];
+    for (let p = 0; p < count; p++) if (mask[p] === 1) pixels.set(color, p * 4);
+  }
+}
+
+export function canPickColor(settings: ExportSettings) {
+  return (
+    settings.removal === 'all' ||
+    (settings.removal === 'outer' && !settings.autoEdgeColor)
+  );
+}
+
+export function applyBackground(
+  pixels: Uint8ClampedArray,
+  width: number,
+  settings: ExportSettings,
+) {
+  if (settings.removal === 'outer') removeOuterBackground(pixels, width, settings);
   const background =
     settings.background === 'custom' ? settings.customColor : settings.background;
   const fill = background !== 'transparent' ? rgb(background) : null;
-  if (!settings.removeColor && !fill) return;
+  const removeAll = settings.removal === 'all';
+  if (!removeAll && !fill) return;
   const [r, g, b] = rgb(settings.keyColor);
   const threshold = settings.tolerance ** 2;
   for (let i = 0; i < pixels.length; i += 4) {
     if (
-      settings.removeColor &&
+      removeAll &&
       (pixels[i] - r) ** 2 + (pixels[i + 1] - g) ** 2 + (pixels[i + 2] - b) ** 2 <=
         threshold
     )
